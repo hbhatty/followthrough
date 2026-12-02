@@ -1,12 +1,12 @@
 * { box-sizing: border-box; }
 html { min-width: 320px; }
-body { margin: 0; font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.45; background: var(--page, #fff); color: var(--ink, #222); }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px; line-height: 1.45; background: var(--page, #f5f6f8); color: var(--ink, #171a21); }
 h1, h2, h3, p { margin: 0; }
-a { color: var(--link, #0645ad); text-decoration: underline; }
+a { color: var(--link, #2147b8); text-decoration: underline; }
 button, input, textarea { font: inherit; }
 main:focus { outline: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.skip-link { position: fixed; z-index: 10; top: 8px; left: 8px; padding: 8px 12px; background: var(--page, #fff); color: var(--ink, #222); border: 1px solid currentColor; transform: translateY(-200%); }
+.skip-link { position: fixed; z-index: 10; top: 8px; left: 8px; padding: 8px 12px; background: var(--page, #f5f6f8); color: var(--ink, #171a21); border: 1px solid currentColor; transform: translateY(-200%); }
 .skip-link:focus { transform: translateY(0); }
 .not-found { max-width: 1000px; margin: 24px auto; padding: 0 12px; }
 .not-found h1 { margin-bottom: 8px; font-size: 22px; }

@@ -13,6 +13,18 @@ export const sourceLabels: Record<CollectionItem["source"], string> = {
   website: "Website",
 };
 
+export function sourceDescription(item: CollectionItem): string {
+  const label = sourceLabels[item.source];
+  if (item.author) return `${label} · ${item.author}`;
+  if (item.source !== "website") return label;
+  try {
+    const host = new URL(item.originalUrl).hostname.replace(/^www\./i, "");
+    return host ? `${label} · ${host}` : label;
+  } catch {
+    return label;
+  }
+}
+
 const addedTimestampFormatter = new Intl.DateTimeFormat("en", {
   day: "numeric",
   month: "short",

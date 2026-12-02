@@ -1,22 +1,34 @@
 "use client";
 
-import Link from "next/link";
 import { startTransition, useActionState, useEffect, useMemo, useRef, useState } from "react";
 import type { CollectionItem, ReviewDraft, StatusFilter } from "../lib/types";
 import type { SaveLinkResult } from "../lib/save-link";
 import { isXUrl, MAX_LINK_TITLE_LENGTH, MAX_LINK_URL_LENGTH, parseLinkUrl, type LinkTitleResult } from "../lib/link-url";
-import { formatAddedTimestamp, sourceLabels, statusLabels } from "./_lib/presentation";
+import { formatAddedTimestamp, sourceDescription, sourceLabels, statusLabels } from "./_lib/presentation";
 import { addLink, getLinkTitle } from "./actions";
 import { useReviews } from "./use-reviews";
 import styles from "./review.module.css";
 
 const filters: StatusFilter[] = ["to_explore", "finished", "archived", "all"];
-const sources = ["x", "youtube", "website", "all"] as const;
+const sources = ["all", "x", "youtube", "website"] as const;
+const originalLinkLabels: Record<CollectionItem["source"], string> = {
+  x: "Open on X",
+  youtube: "Watch on YouTube",
+  website: "Open website",
+};
+const emptyViewLabels: Record<StatusFilter, string> = {
+  to_explore: "Nothing to explore here.",
+  finished: "No finished links here.",
+  archived: "No archived links here.",
+  all: "No saved links here.",
+};
 const ratings = [1, 2, 3, 4, 5];
 
 export default function ReviewCollection({ items, initialDarkMode }: { items: readonly CollectionItem[]; initialDarkMode: boolean }) {
   const [darkMode, setDarkMode] = useState(initialDarkMode);
-  const [source, setSource] = useState<(typeof sources)[number]>("x");
+  const [source, setSource] = useState<(typeof sources)[number]>(
+    () => items.some((item) => item.source === "x" && item.status === "to_explore") ? "x" : "all",
+  );
   const [filter, setFilter] = useState<StatusFilter>("to_explore");
   const [searchText, setSearchText] = useState("");
   const [search, setSearch] = useState<{ query: string; ids: Set<string> } | null>(null);
@@ -24,14 +36,16 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
   const [detailOpen, setDetailOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const navigationLock = useRef(false);
-  const [focusRequest, setFocusRequest] = useState<{ itemId?: string } | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ itemId?: string; search?: true } | null>(null);
   const handledFocus = useRef<typeof focusRequest>(null);
   const queueRef = useRef<HTMLElement>(null);
+  const queueScrollRef = useRef<HTMLDivElement>(null);
+  const detailRef = useRef<HTMLElement>(null);
   const selectedItemRef = useRef<HTMLButtonElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const detailTitleRef = useRef<HTMLHeadingElement>(null);
   const [addOpen, setAddOpen] = useState(false);
   const addButtonRef = useRef<HTMLButtonElement>(null);
-  const linkInputRef = useRef<HTMLInputElement>(null);
   const [deleteState, setDeleteState] = useState<{ id: string; error?: string } | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const titleFocusRequested = useRef(false);
@@ -62,24 +76,43 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
   const searchItems = search ? sourceItems.filter((item) => search.ids.has(item.id)) : sourceItems;
   const visibleItems = searchItems.filter((item) => filter === "all" || item.status === filter);
   const selected = visibleItems.find((item) => item.id === selectedId) ?? visibleItems[0];
+  const selectedItemId = selected?.id;
   const draft = selected ? drafts[selected.id] ?? { rating: selected.rating, takeaway: selected.takeaway ?? "" } : null;
   const reviewState = selected ? states[selected.id] : undefined;
-  const canFinish = !!draft && draft.rating !== null && draft.takeaway.trim().length > 0;
+  const hasRating = draft?.rating != null;
+  const hasNote = !!draft?.takeaway.trim();
+  const canFinish = hasRating && hasNote;
+  const finishHint = selected?.status === "finished" || canFinish ? ""
+    : hasRating ? "Add a note to finish."
+    : hasNote ? "Add a rating to finish."
+    : "Add a rating and a note to finish.";
+
+  useEffect(() => {
+    if (queueScrollRef.current) queueScrollRef.current.scrollTop = 0;
+  }, [source, filter, search]);
+
+  useEffect(() => {
+    if (detailRef.current) detailRef.current.scrollTop = 0;
+  }, [selectedItemId]);
 
   useEffect(() => {
     if (busy || !focusRequest || handledFocus.current === focusRequest) return;
     // The action result can arrive before the refreshed collection.
-    if (focusRequest.itemId && selected?.id !== focusRequest.itemId) return;
+    if (focusRequest.itemId && selectedItemId !== focusRequest.itemId) return;
     handledFocus.current = focusRequest;
-    const target = focusRequest.itemId
-      ? detailOpen ? detailTitleRef.current : selectedItemRef.current
-      : queueRef.current;
-    target?.focus();
-  }, [busy, detailOpen, selected, focusRequest]);
-
-  useEffect(() => {
-    if (addOpen) linkInputRef.current?.focus();
-  }, [addOpen]);
+    if (focusRequest.search) {
+      searchInputRef.current?.focus();
+    } else if (focusRequest.itemId && detailOpen) {
+      selectedItemRef.current?.scrollIntoView({ block: "nearest" });
+      detailTitleRef.current?.focus({ preventScroll: true });
+      if (detailRef.current) detailRef.current.scrollTop = 0;
+      window.scrollTo(0, 0);
+    } else if (focusRequest.itemId) {
+      selectedItemRef.current?.focus();
+    } else {
+      queueRef.current?.focus();
+    }
+  }, [busy, detailOpen, selectedItemId, focusRequest]);
 
   async function navigate(changeView: () => void) {
     if (navigationLock.current) return;
@@ -105,6 +138,7 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
           const note = drafts[item.id]?.takeaway ?? item.takeaway ?? "";
           if (item.title.toLowerCase().includes(needle) ||
               item.savedText.toLowerCase().includes(needle) ||
+              item.gist?.toLowerCase().includes(needle) ||
               note.toLowerCase().includes(needle)) ids.add(item.id);
         }
       }
@@ -113,6 +147,7 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
       setSearchText(query);
       setSelectedId(undefined);
       setDetailOpen(false);
+      setFocusRequest({ search: true });
     });
   }
 
@@ -188,7 +223,7 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
         if (result.ok) {
           setSearch(null);
           setSearchText("");
-          setSource(result.item.source);
+          if (source !== "all") setSource(result.item.source);
           setFilter(result.item.status);
           setSelectedId(result.item.id);
           setDetailOpen(true);
@@ -233,189 +268,239 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
     document.cookie = `followthrough-dark=${checked ? "1" : "0"}; Path=/; Max-Age=31536000; SameSite=Lax`;
   }
 
+  function closeAddLink() {
+    if (navigationLock.current) return;
+    setAddOpen(false);
+    addButtonRef.current?.focus();
+  }
+
+  const summary = selected?.gist && (
+    <section className={styles.savedContent} aria-label="Generated summary">
+      <h3>Summary <span>(generated)</span></h3>
+      <p>{selected.gist}</p>
+    </section>
+  );
+
   return (
     <div className={styles.collection} data-review-collection data-detail-open={detailOpen && !!selected} data-theme={darkMode ? "dark" : "light"}>
       <header className={styles.header}>
-        <Link href="/" className={styles.wordmark}>followthrough</Link>
-        <button ref={addButtonRef} type="button" className={styles.textButton} disabled={busy || isSaving}
-          aria-expanded={addOpen} aria-controls="add-link-form" onClick={() => setAddOpen(!addOpen)}>
-          Add link
-        </button>
-        <label className={styles.themeToggle}>
-          <input type="checkbox" checked={darkMode} onChange={(event) => changeTheme(event.target.checked)} />
-          Dark mode
-        </label>
+        <h1 className={styles.wordmark}>followthrough</h1>
+        <div className={styles.headerActions}>
+          <button type="button" className={styles.themeToggle} aria-pressed={darkMode} aria-label="Dark mode"
+            title="Dark mode" onClick={() => changeTheme(!darkMode)}>
+            <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" />
+              <path d="M8 1.5a6.5 6.5 0 0 0 0 13Z" fill="currentColor" />
+            </svg>
+          </button>
+          <button ref={addButtonRef} type="button" className={styles.primaryButton} disabled={busy || isSaving}
+            aria-expanded={addOpen} aria-controls="add-link-form"
+            onClick={addOpen ? closeAddLink : () => setAddOpen(true)}>
+            <span aria-hidden="true">+</span> Add link
+          </button>
+        </div>
       </header>
 
       {addOpen && (
-        <form id="add-link-form" className={styles.addLink} action={submitLink} aria-busy={isSaving}>
-          <p id="link-title-help" className={styles.addHelp}>
-            {isXLink
-              ? "X/Twitter links need a title you enter yourself. Enter it, then save."
-              : lookupResult !== null
-                ? "A title is required before this link can be saved."
-                : "Enter a title to save directly, or leave it blank and choose Find title. Review or edit the found title, then choose Save link."}
-          </p>
+        <form id="add-link-form" className={styles.addLink} action={submitLink} aria-busy={isSaving}
+          onKeyDown={(event) => { if (event.key === "Escape") closeAddLink(); }}>
           <fieldset className={styles.addFields} disabled={busy || isSaving}>
             <label>
               URL
-              <input ref={linkInputRef} name="url" type="url" required maxLength={MAX_LINK_URL_LENGTH}
+              <input autoFocus name="url" type="url" required maxLength={MAX_LINK_URL_LENGTH}
                 placeholder="https://…" value={linkUrl} onChange={(event) => changeLinkUrl(event.target.value)} />
             </label>
             <label>
               {titleRequired ? "Title (required)" : "Title"}
               <input ref={titleInputRef} name="title" type="text" required={titleRequired}
-                maxLength={MAX_LINK_TITLE_LENGTH} pattern={".*\\S.*"} title="Enter a title that is not just spaces."
+                maxLength={MAX_LINK_TITLE_LENGTH} pattern={".*\\S.*"} title="Enter a title with at least one visible character."
                 aria-describedby={`link-title-help link-title-status${lookupResult && !lookupResult.ok ? " link-title-error" : ""}`}
                 value={linkTitle} onChange={(event) => setLinkTitle(event.target.value)} />
             </label>
-            <button type="submit">
-              {isLookingUp ? "Finding title…" : isSaving ? "Saving…" : needsTitleLookup ? "Find title" : "Save link"}
-            </button>
-            <button type="button" onClick={() => { setAddOpen(false); addButtonRef.current?.focus(); }}>Cancel</button>
+            <div className={styles.addActions}>
+              <button type="submit" className={styles.primaryButton}>
+                {isLookingUp ? "Finding title…" : isSaving ? "Saving…" : needsTitleLookup ? "Find title" : "Save link"}
+              </button>
+              <button type="button" className={styles.secondaryButton} onClick={closeAddLink}>Cancel</button>
+            </div>
           </fieldset>
+          <p id="link-title-help" className={styles.addHelp}>
+            {isXLink ? "Enter a title for this X post."
+              : lookupResult === null ? "Enter a title or use Find title to look it up." : ""}
+          </p>
           <p id="link-title-status" className={styles.saveMessage} role="status">
-            {isLookingUp ? "Finding the title. This does not save the link."
-              : lookupResult?.ok ? "Title found. Review or edit it, then save." : ""}
+            {isLookingUp ? "Looking up the title…"
+              : lookupResult?.ok ? "Review the title, then save the link." : ""}
           </p>
           {lookupResult && !lookupResult.ok && (
-            <p id="link-title-error" className={styles.saveMessage} role="alert">
-              {lookupResult.error} Enter a title yourself, then save.
+            <p id="link-title-error" className={styles.errorMessage} role="alert">
+              {lookupResult.error} Enter a title, then save the link.
             </p>
           )}
           {!isSaving && saveResult && !saveResult.ok && (
-            <p className={styles.saveMessage} role="alert">{saveResult.error}</p>
+            <p className={styles.errorMessage} role="alert">{saveResult.error}</p>
           )}
         </form>
       )}
 
-      <div className={styles.toolbar}>
-        <nav className={styles.sourceFilters} aria-label="Filter collection by source">
-          {sources.map((value) => (
-            <button key={value} type="button" disabled={busy} aria-pressed={source === value}
-              onClick={() => void navigate(() => { setSource(value); setSelectedId(undefined); setDetailOpen(false); })}>
-              {value === "all" ? "All sources" : value === "website" ? "Websites" : sourceLabels[value]}
-            </button>
-          ))}
-        </nav>
-        <form className={styles.searchForm} role="search" onSubmit={(event) => { event.preventDefault(); applySearch(searchText); }}>
-          <label htmlFor="collection-search" className="sr-only">Search titles, saved text, and notes</label>
-          <input id="collection-search" type="search" value={searchText} disabled={busy}
-            onChange={(event) => setSearchText(event.target.value)} placeholder="Search links and notes" />
-          <button type="submit" disabled={busy}>Search</button>
-        </form>
-      </div>
       <nav className={styles.filters} aria-label="Filter collection by status">
         {filters.map((status) => (
           <button key={status} type="button" disabled={busy} aria-pressed={filter === status}
             onClick={() => void navigate(() => { setFilter(status); setSelectedId(undefined); setDetailOpen(false); })}>
-            {statusLabels[status]} <span>({status === "all" ? searchItems.length : searchItems.filter((item) => item.status === status).length})</span>
+            {statusLabels[status]}
+            <span className={styles.viewCount}>
+              {status === "all" ? searchItems.length : searchItems.filter((item) => item.status === status).length}
+            </span>
           </button>
         ))}
       </nav>
-      {search && (
-        <p className={styles.notice} role="status">
-          {visibleItems.length} {visibleItems.length === 1 ? "result" : "results"} for “{search.query}” in this view.{" "}
-          <button type="button" className={styles.textButton} disabled={busy} onClick={() => applySearch("")}>Clear search</button>
-        </p>
-      )}
-      {!addOpen && saveResult?.ok && selected?.id === saveResult.item.id && (
-        <p className={styles.notice} role="status">
-          {saveResult.created ? "Link saved." : "Already saved; opened the existing item."}
-        </p>
-      )}
 
       <div className={styles.workspace}>
-      <section ref={queueRef} tabIndex={-1} className={styles.queue} aria-label="Saved items">
-        <h1 className="sr-only">Saved links</h1>
-        <ul className={styles.itemList}>
-          {visibleItems.map((item) => {
-            const rating = drafts[item.id] ? drafts[item.id].rating : item.rating;
-            return (
-              <li key={item.id} className={styles.item}>
-                <button ref={selected?.id === item.id ? selectedItemRef : undefined} type="button" className={styles.itemTitle} disabled={busy}
-                  aria-current={selected?.id === item.id ? "true" : undefined}
-                  onClick={() => void navigate(() => { setSelectedId(item.id); setDetailOpen(true); setFocusRequest({ itemId: item.id }); })}>
-                  {item.title}
+        <section ref={queueRef} tabIndex={-1} className={styles.queue} aria-label="Saved links">
+          <div className={styles.queueTools}>
+            <nav className={styles.sourceFilters} aria-label="Filter collection by source">
+              {sources.map((value) => (
+                <button key={value} type="button" disabled={busy} aria-pressed={source === value}
+                  onClick={() => void navigate(() => { setSource(value); setSelectedId(undefined); setDetailOpen(false); })}>
+                  {value === "all" ? "All sources" : value === "website" ? "Websites" : sourceLabels[value]}
                 </button>
-                <div className={styles.itemMeta}>
-                  <span>{sourceLabels[item.source]}</span>
-                  <span>{statusLabels[item.status]}</span>
-                  {rating !== null && <span>Rated {rating}/5</span>}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-        {visibleItems.length === 0 && <p className={styles.empty}>
-          {search ? "No matches in this view. Try All sources or All, or clear the search." : "No items in this view."}
-        </p>}
-      </section>
-
-      <section className={styles.detail} aria-label="Selected item" aria-labelledby={selected ? "review-item-title" : undefined}>
-        {selected && draft ? (
-          <>
-            <button type="button" disabled={busy} className={styles.backButton} onClick={() => void navigate(() => {
-              setDetailOpen(false); setFocusRequest({ itemId: selected.id });
-            })}>Back to saved links</button>
-            <h2 ref={detailTitleRef} tabIndex={-1} id="review-item-title" className={styles.detailTitle}>{selected.title}</h2>
-            <div className={styles.itemMeta}>
-              <span>{sourceLabels[selected.source]}{selected.author ? ` — ${selected.author}` : ""}</span>
-              <span>{statusLabels[selected.status]}</span>
-              <span>Added <time dateTime={selected.addedAt}>{formatAddedTimestamp(selected.addedAt)}</time></span>
-            </div>
-            <p className={styles.originalRow}>
-              <a href={selected.originalUrl} target="_blank" rel="noopener noreferrer">
-                {selected.originalUrl}
-                <span className="sr-only"> ({selected.isDemo ? "example link, " : ""}opens in a new tab)</span>
-              </a>
-            </p>
-            {selected.gist && (
-              <section className={styles.savedContent} aria-label="Generated summary">
-                <h3>Summary <span>(generated)</span></h3>
-                <p>{selected.gist}</p>
-              </section>
-            )}
-            <section className={styles.review} aria-label="Your review">
-              <fieldset className={styles.ratingField} disabled={busy}>
-                <legend>Usefulness <span>(1 = not useful, 5 = very useful)</span></legend>
-                <div className={styles.ratingChoices}>
-                  {ratings.map((value) => (
-                    <label key={value}>
-                      <input type="radio" name={`rating-${selected.id}`} value={value} checked={draft.rating === value}
-                        onChange={() => updateDraft({ rating: value })} aria-label={`${value} out of 5`} />
-                      {value}
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-              <label htmlFor="review-note" className={styles.noteLabel}>Your notes</label>
-              <textarea id="review-note" value={draft.takeaway} disabled={busy} onChange={(event) => updateDraft({ takeaway: event.target.value })}
-                onBlur={() => { void flush(selected); }} rows={5} aria-describedby="review-requirements review-save-status" />
-              <div className={styles.reviewFeedback}>
-                <p id="review-requirements">Rating and notes save automatically. Both are required to finish.</p>
-                <p id="review-save-status" role={reviewState?.phase === "error" ? "alert" : "status"}>
-                  {reviewState?.phase === "error" ? reviewState.error : reviewState?.phase === "saving" ? "Saving…" : "Saved"}
-                  {reviewState?.phase === "error" && <> <button type="button" className={styles.textButton} disabled={busy} onClick={() => void navigate(() => undefined)}>Retry save</button></>}
+              ))}
+            </nav>
+            <form className={styles.searchForm} role="search" onSubmit={(event) => { event.preventDefault(); applySearch(searchText); }}>
+              <label htmlFor="collection-search" className="sr-only">Search links and notes</label>
+              <svg className={styles.searchIcon} width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <circle cx="6.5" cy="6.5" r="4.5" />
+                <path d="m10 10 4 4" />
+              </svg>
+              <input ref={searchInputRef} id="collection-search" type="search" value={searchText} disabled={busy}
+                onChange={(event) => setSearchText(event.target.value)} placeholder="Search links and notes" />
+              <button type="submit" className={styles.searchButton} disabled={busy}>Search</button>
+            </form>
+            {search && (
+              <div className={styles.searchResult}>
+                <p role="status">
+                  {visibleItems.length} {visibleItems.length === 1 ? "result" : "results"} for “{search.query}”
                 </p>
+                <button type="button" className={styles.quietButton} disabled={busy} onClick={() => applySearch("")}>Clear search</button>
               </div>
-              <div className={styles.actions}>
-                <button type="button" disabled={busy || !canFinish || selected.status === "finished"} onClick={() => void decide("finish")}>
-                  {selected.status === "finished" ? "Finished" : "Finish"}
-                </button>
-                {selected.status !== "archived" && <button type="button" disabled={busy} onClick={() => void decide("archive")}>Archive</button>}
-                <button type="button" className={styles.deleteButton} disabled={busy}
-                  onClick={() => startTransition(async () => { await decide("delete"); })}>Delete link…</button>
+            )}
+          </div>
+
+          <div className={styles.queueScroll} ref={queueScrollRef}>
+            {visibleItems.length > 0 ? (
+              <ul className={styles.itemList}>
+                {visibleItems.map((item) => {
+                  const current = selectedItemId === item.id;
+                  const { rating, takeaway } = drafts[item.id] ?? item;
+                  const isFinished = item.status === "finished";
+                  const preview = isFinished ? takeaway : item.gist;
+                  return (
+                    <li key={item.id} className={styles.item}>
+                      <button ref={current ? selectedItemRef : undefined} type="button" className={styles.itemTitle} disabled={busy}
+                        aria-current={current ? "true" : undefined}
+                        onClick={() => void navigate(() => { setSelectedId(item.id); setDetailOpen(true); setFocusRequest({ itemId: item.id }); })}>
+                        {item.title}
+                      </button>
+                      <div className={styles.itemMeta}>
+                        <span className={styles.itemSource}>
+                          {sourceDescription(item)}
+                        </span>
+                        {filter === "all" && <span>{statusLabels[item.status]}</span>}
+                        {rating !== null && <span><span className="sr-only">Usefulness </span>{rating}/5</span>}
+                      </div>
+                      {preview?.trim() && <p className={isFinished ? styles.notePreview : styles.summaryPreview}>
+                        {isFinished && <span className="sr-only">Your note. </span>}{preview}
+                      </p>}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <div className={styles.empty}>
+                <p>{search ? "No matches in this view." : emptyViewLabels[filter]}</p>
+                {search && <span>{source === "all" && filter === "all" ? "Try a shorter search." : "Try another source or status."}</span>}
               </div>
-              {deleteState?.id === selected.id && (
-                <p className={styles.saveMessage} role={deleteState.error ? "alert" : "status"}>
-                  {deleteState.error ?? "Deleting…"}
+            )}
+          </div>
+        </section>
+
+        <section ref={detailRef} className={styles.detail} aria-hidden={selected ? undefined : true}
+          aria-labelledby={selected ? "review-item-title" : undefined}>
+          {selected && draft ? (
+            <div className={styles.detailBody}>
+              <button type="button" disabled={busy} className={styles.backButton} onClick={() => void navigate(() => {
+                setDetailOpen(false); setFocusRequest({ itemId: selected.id });
+              })}><span aria-hidden="true">←</span> Back to saved links</button>
+              <div className={styles.detailMeta}>
+                <span>{sourceDescription(selected)}</span>
+                {selected.status !== "to_explore" && <span className={styles.itemStatus}>{statusLabels[selected.status]}</span>}
+              </div>
+              <h2 ref={detailTitleRef} tabIndex={-1} id="review-item-title" className={styles.detailTitle}>{selected.title}</h2>
+              <div className={styles.originalRow}>
+                <a href={selected.originalUrl} title={selected.originalUrl} target="_blank" rel="noopener noreferrer" className={styles.originalLink}>
+                  {selected.isDemo ? "Open example link" : originalLinkLabels[selected.source]}
+                  <span aria-hidden="true">↗</span>
+                  <span className="sr-only"> (opens in a new tab)</span>
+                </a>
+                <span className={styles.addedDate}>
+                  Added <time dateTime={selected.addedAt}>{formatAddedTimestamp(selected.addedAt)}</time>
+                </span>
+              </div>
+              {!addOpen && saveResult?.ok && selectedItemId === saveResult.item.id && (
+                <p className={styles.saveMessage} role="status">
+                  {saveResult.created ? "Link saved." : "Already saved. Opened the existing link."}
                 </p>
               )}
-            </section>
-          </>
-        ) : <p className={styles.empty}>Select a saved link to read and review it.</p>}
-      </section>
+              {selected.status !== "finished" && summary}
+              <section className={styles.review} aria-labelledby="review-heading">
+                <h3 id="review-heading">Your review</h3>
+                <fieldset className={styles.ratingField} disabled={busy}>
+                  <legend>Usefulness <span>1 is low, 5 is high</span></legend>
+                  <div className={styles.ratingChoices}>
+                    {ratings.map((value) => (
+                      <label key={value}>
+                        <input type="radio" name={`rating-${selected.id}`} value={value} checked={draft.rating === value}
+                          onChange={() => updateDraft({ rating: value })} aria-label={`${value} out of 5`} />
+                        <span aria-hidden="true">{value}</span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+                <div className={styles.noteHeader}>
+                  <label htmlFor="review-note" className={styles.noteLabel}>Your note</label>
+                  {reviewState?.phase !== "error" && <p id="review-save-status" className={styles.autosaveStatus} role="status">
+                    {reviewState?.phase === "saving" ? "Saving…" : reviewState?.phase === "saved" ? "Saved" : "Saves automatically"}
+                  </p>}
+                </div>
+                <textarea id="review-note" value={draft.takeaway} disabled={busy} onChange={(event) => updateDraft({ takeaway: event.target.value })}
+                  onBlur={() => { void flush(selected); }} rows={4} placeholder="What’s worth remembering?"
+                  aria-describedby="review-requirements review-save-status" />
+                {reviewState?.phase === "error" && (
+                  <p id="review-save-status" className={styles.errorMessage} role="alert">
+                    {reviewState.error}{" "}
+                    <button type="button" className={styles.quietButton} disabled={busy}
+                      onClick={() => void navigate(() => undefined)}>Retry save</button>
+                  </p>
+                )}
+                <div className={styles.actions}>
+                  {selected.status !== "finished" && <button type="button" className={styles.primaryButton} disabled={busy || !canFinish}
+                    aria-describedby="review-requirements" onClick={() => void decide("finish")}>Finish</button>}
+                  {selected.status !== "archived" && <button type="button" className={styles.secondaryButton} disabled={busy}
+                    onClick={() => void decide("archive")}>Archive</button>}
+                  <button type="button" className={styles.deleteButton} disabled={busy}
+                    onClick={() => startTransition(async () => { await decide("delete"); })}>Delete link…</button>
+                </div>
+                <p id="review-requirements" className={styles.finishHint}>{finishHint}</p>
+                {deleteState?.id === selected.id && (
+                  <p className={deleteState.error ? styles.errorMessage : styles.saveMessage} role={deleteState.error ? "alert" : "status"}>
+                    {deleteState.error ?? "Deleting…"}
+                  </p>
+                )}
+              </section>
+              {selected.status === "finished" && summary}
+            </div>
+          ) : null}
+        </section>
       </div>
     </div>
   );
