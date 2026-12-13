@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Client, Row } from "@libsql/client";
 import { withDatabase } from "./database";
+import { classifyTriageBucket } from "./triage";
 import type { CollectionItem, DeleteResult } from "./types";
 
 const itemSelection = `
@@ -14,6 +15,7 @@ const itemSelection = `
     item.author,
     item.saved_text AS savedText,
     enrichment.gist,
+    enrichment.snapshot_json AS enrichmentSnapshot,
     item.original_url AS originalUrl,
     item.added_at AS addedAt,
     COALESCE(review.status, 'to_explore') AS status,
@@ -27,21 +29,35 @@ const itemSelection = `
 const ordering = "ORDER BY item.added_at DESC, item.id ASC";
 
 function toCollectionItem(row: Row): CollectionItem {
+  const source = row.source as CollectionItem["source"];
+  const title = String(row.title);
+  const savedText = String(row.savedText);
+  const gist = row.gist === null ? null : String(row.gist);
+  const originalUrl = String(row.originalUrl);
+
   return {
     id: String(row.id),
-    source: row.source as CollectionItem["source"],
+    source,
     externalId: String(row.externalId),
     sourceSortIndex: row.sourceSortIndex === null ? null : String(row.sourceSortIndex),
-    title: String(row.title),
+    title,
     author: String(row.author),
-    savedText: String(row.savedText),
-    gist: row.gist === null ? null : String(row.gist),
-    originalUrl: String(row.originalUrl),
+    savedText,
+    gist,
+    originalUrl,
     addedAt: String(row.addedAt),
     status: row.status as CollectionItem["status"],
     rating: row.rating === null ? null : Number(row.rating),
     takeaway: row.takeaway === null ? null : String(row.takeaway),
     isDemo: Number(row.isDemo) === 1,
+    triageBucket: classifyTriageBucket({
+      source,
+      title,
+      savedText,
+      gist,
+      originalUrl,
+      enrichmentSnapshot: row.enrichmentSnapshot == null ? null : String(row.enrichmentSnapshot),
+    }),
   };
 }
 

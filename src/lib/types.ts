@@ -1,5 +1,7 @@
 export type ItemStatus = "to_explore" | "finished" | "archived";
 export type StatusFilter = ItemStatus | "all";
+export type TriageBucket = "actionable" | "deep_read" | "quick_watch" | "low_context";
+export type TriageBucketFilter = TriageBucket | "all";
 
 export interface CollectionItem {
   id: string;
@@ -16,6 +18,7 @@ export interface CollectionItem {
   rating: number | null;
   takeaway: string | null;
   isDemo: boolean;
+  triageBucket: TriageBucket;
 }
 
 export interface ReviewDraft {
@@ -27,6 +30,10 @@ export type ReviewCommand = "save" | "finish" | "archive";
 
 export type ReviewResult =
   | { ok: true; item: CollectionItem }
+  | { ok: false; error: string };
+
+export type BulkArchiveResult =
+  | { ok: true; items: CollectionItem[]; archivedCount: number }
   | { ok: false; error: string };
 
 export type DeleteResult =

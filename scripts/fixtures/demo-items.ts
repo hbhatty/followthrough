@@ -18,6 +18,7 @@ export const demoItems = [
     rating: null,
     takeaway: null,
     isDemo: true,
+    triageBucket: "actionable",
   },
   {
     id: "demo-youtube-request-tracing",
@@ -36,6 +37,7 @@ export const demoItems = [
     rating: null,
     takeaway: null,
     isDemo: true,
+    triageBucket: "deep_read",
   },
   {
     id: "demo-youtube-retry-budget",
@@ -55,6 +57,7 @@ export const demoItems = [
     takeaway:
       "Fictional personal takeaway: Count the total attempts a request can trigger across layers, not just the retries in one client.",
     isDemo: true,
+    triageBucket: "deep_read",
   },
   {
     id: "demo-x-keyboard-garden",
@@ -72,5 +75,6 @@ export const demoItems = [
     rating: null,
     takeaway: null,
     isDemo: true,
+    triageBucket: "quick_watch",
   },
 ] satisfies readonly CollectionItem[];

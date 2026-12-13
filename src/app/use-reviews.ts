@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CollectionItem, DeleteResult, ReviewDraft, ReviewResult } from "../lib/types";
-import { deleteLink, updateReview } from "./actions";
+import type { BulkArchiveResult, CollectionItem, DeleteResult, ReviewDraft, ReviewResult } from "../lib/types";
+import { archiveLinks, deleteLink, updateReview } from "./actions";
 
 type ReviewState = { phase: "saving" | "saved" | "error"; error?: string };
 type Transition = "finish" | "archive";
@@ -220,5 +220,42 @@ export function useReviews() {
     };
   }, [run]);
 
-  return { ...snapshot, change, flush, act, remove };
+  const bulkArchive = useCallback(async (itemsToArchive: readonly CollectionItem[]): Promise<BulkArchiveResult> => {
+    const ids = itemsToArchive.map((item) => item.id);
+    if (ids.length === 0) return { ok: false, error: "Select at least one link to archive." };
+    for (const item of itemsToArchive) {
+      const entry = entries.current.get(item.id);
+      if (entry) {
+        cancelDebounce(entry);
+        await entry.running;
+      }
+    }
+    let result: BulkArchiveResult;
+    try {
+      result = await archiveLinks(ids);
+    } catch {
+      return { ok: false, error: "Could not reach the app. Try archiving again." };
+    }
+    if (!result.ok) return result;
+    if (result.items.length > 0) {
+      setSnapshot((previous) => {
+        const nextSaved = { ...previous.saved };
+        const nextStates = { ...previous.states };
+        for (const updated of result.items) {
+          nextSaved[updated.id] = updated;
+          const entry = entries.current.get(updated.id);
+          if (entry) {
+            entry.saved = updated;
+            entry.dirty = false;
+            entry.error = undefined;
+            nextStates[updated.id] = { phase: "saved" };
+          }
+        }
+        return { ...previous, saved: nextSaved, states: nextStates };
+      });
+    }
+    return result;
+  }, []);
+
+  return { ...snapshot, change, flush, act, remove, bulkArchive };
 }

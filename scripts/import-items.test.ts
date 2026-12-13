@@ -250,6 +250,37 @@ test("in-app import previews dry-run, commits atomically, preserves reviews, and
       }
     });
 
+    await t.test("xarchive import orders newly inserted bookmarks newest sort_index first in default listItems view", async () => {
+      const orderingPayload = JSON.stringify({
+        export_metadata: { schema_version: 2, tool: "xarchive" },
+        bookmarks: [
+          {
+            tweet_id: "1990000000000000001",
+            sort_index: "1999999999999999910",
+            full_text: "Older bookmark listed first in oldest-first export",
+            author: { screen_name: "older_acct", name: "Older" },
+          },
+          {
+            tweet_id: "1990000000000000002",
+            sort_index: "1999999999999999920",
+            full_text: "Newest bookmark listed last in oldest-first export",
+            author: { screen_name: "newer_acct", name: "Newer" },
+          },
+        ],
+      });
+
+      const res = await commitImport({ mode: "xarchive", payload: orderingPayload });
+      assert.equal(res.ok, true);
+      if (!res.ok) return;
+
+      assert.equal(res.summary.insertedCount, 2);
+      assert.equal(res.summary.firstInsertedItem?.externalId, "1990000000000000002");
+      const all = await listItems();
+      const idxNewer = all.findIndex((item) => item.externalId === "1990000000000000002");
+      const idxOlder = all.findIndex((item) => item.externalId === "1990000000000000001");
+      assert.ok(idxNewer >= 0 && idxOlder > idxNewer);
+    });
+
     await t.test("bulk URL import commits websites and YouTube links and deduplicates against existing items", async () => {
       const payload = [
         "https://example.org/docs/wal-mode | WAL Mode Docs",
@@ -271,16 +302,16 @@ test("in-app import previews dry-run, commits atomically, preserves reviews, and
       assert.equal(commitRes.summary.insertedCount, 2);
       assert.equal(commitRes.summary.skippedExistingCount, 1);
       assert.equal(commitRes.summary.firstInsertedItem?.title, "WAL Mode Docs");
-      assert.equal((await listItems()).length, 4);
+      assert.equal((await listItems()).length, 6);
     });
 
     await t.test("imported collection passes strict cloud migration copyDatabase verification", async () => {
       const target = createClient({ url: pathToFileURL(join(directory, "cloud-target.sqlite")).href });
       try {
         const counts = await copyDatabase(database, target);
-        assert.equal(counts.source_items, 4);
-        assert.equal(counts.generated_enrichment, 4);
-        assert.equal(counts.personal_reviews, 4);
+        assert.equal(counts.source_items, 6);
+        assert.equal(counts.generated_enrichment, 6);
+        assert.equal(counts.personal_reviews, 6);
         assert.equal(counts.bootstrap_exports, 1);
       } finally {
         target.close();

@@ -784,3 +784,24 @@
   .ratingChoices input:checked:focus-visible + span { outline-color: HighlightText; }
   .itemTitle[aria-current="true"] { color: Highlight; }
 }
+
+.sprintBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.sprintText { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.sprintText strong { color: var(--ink); }
+.bulkBar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
+.bulkBar strong { color: var(--ink); }
+.itemRow { display: flex; align-items: flex-start; gap: 10px; }
+.itemContent { min-width: 0; flex: 1; }
+.collection .bulkCheck { width: 17px; height: 17px; min-height: 0; padding: 0; margin: 3px 0 0; accent-color: var(--accent); cursor: pointer; flex: 0 0 auto; }

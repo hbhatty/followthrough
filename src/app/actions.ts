@@ -9,9 +9,9 @@ import {
   type ImportPreviewResult,
 } from "../lib/import-items";
 import type { ImportInput } from "../lib/import-parser";
-import { saveReview } from "../lib/reviews";
+import { archiveItems, saveReview } from "../lib/reviews";
 import { saveLink, type SaveLinkResult } from "../lib/save-link";
-import type { DeleteResult, ReviewCommand, ReviewDraft, ReviewResult } from "../lib/types";
+import type { BulkArchiveResult, DeleteResult, ReviewCommand, ReviewDraft, ReviewResult } from "../lib/types";
 import { lookupLinkTitle } from "../lib/title-lookup";
 import type { LinkTitleResult } from "../lib/link-url";
 
@@ -53,6 +53,19 @@ export async function updateReview(
     return { ok: false, error: "The review could not be saved. Please try again." };
   }
   if (result.ok && command !== "save") {
+    revalidatePath("/");
+  }
+  return result;
+}
+
+export async function archiveLinks(itemIds: string[]): Promise<BulkArchiveResult> {
+  let result: BulkArchiveResult;
+  try {
+    result = await archiveItems(itemIds);
+  } catch {
+    return { ok: false, error: "The selected links could not be archived. Please try again." };
+  }
+  if (result.ok && result.archivedCount > 0) {
     revalidatePath("/");
   }
   return result;

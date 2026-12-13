@@ -1,7 +1,8 @@
 "use client";
 
 import { startTransition, useActionState, useEffect, useMemo, useRef, useState } from "react";
-import type { CollectionItem, ReviewDraft, StatusFilter } from "../lib/types";
+import type { CollectionItem, ReviewDraft, StatusFilter, TriageBucketFilter } from "../lib/types";
+import { pickDailySprint, TRIAGE_BUCKET_LABELS, TRIAGE_BUCKETS } from "../lib/triage";
 import type { ImportCommitSummary } from "../lib/import-items";
 import type { SaveLinkResult } from "../lib/save-link";
 import { isXUrl, MAX_LINK_TITLE_LENGTH, MAX_LINK_URL_LENGTH, parseLinkUrl, type LinkTitleResult } from "../lib/link-url";
@@ -25,6 +26,8 @@ const emptyViewLabels: Record<StatusFilter, string> = {
   all: "No saved links here.",
 };
 const ratings = [1, 2, 3, 4, 5];
+const DAILY_GOAL = 5;
+const bucketFilters: TriageBucketFilter[] = ["all", ...TRIAGE_BUCKETS];
 
 export default function ReviewCollection({ items, initialDarkMode }: { items: readonly CollectionItem[]; initialDarkMode: boolean }) {
   const [darkMode, setDarkMode] = useState(initialDarkMode);
@@ -51,6 +54,11 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [importBanner, setImportBanner] = useState<string | null>(null);
   const [skippedIds, setSkippedIds] = useState<Set<string>>(() => new Set());
+  const [bucketFilter, setBucketFilter] = useState<TriageBucketFilter>("all");
+  const [sprintOffset, setSprintOffset] = useState<number | null>(null);
+  // shortcut: session-only cleared counter; persist in DB if multi-device daily streaks are ever needed.
+  const [clearedCount, setClearedCount] = useState(0);
+  const [bulkIds, setBulkIds] = useState<Set<string> | null>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
   const shortcutsButtonRef = useRef<HTMLButtonElement>(null);
@@ -66,7 +74,7 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
   const isXLink = parsedLink.ok && isXUrl(parsedLink.url);
   const titleRequired = isXLink || lookupResult !== null;
   const needsTitleLookup = !linkTitle.trim() && !titleRequired;
-  const { drafts, saved, states, change, flush, act, remove } = useReviews();
+  const { drafts, saved, states, change, flush, act, remove, bulkArchive } = useReviews();
   const sourceItems = useMemo(() => {
     const matching = items.map((item) => saved[item.id] ?? item)
       .filter((item) => source === "all" || item.source === source);
@@ -82,10 +90,18 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
     }
     return matching;
   }, [items, saved, source]);
+  const allCurrent = useMemo(() => items.map((item) => saved[item.id] ?? item), [items, saved]);
+  const totalToExplore = useMemo(() => allCurrent.filter((item) => item.status === "to_explore").length, [allCurrent]);
   const searchItems = search ? sourceItems.filter((item) => search.ids.has(item.id)) : sourceItems;
   const statusItems = searchItems.filter((item) => filter === "all" || item.status === filter);
-  const visibleItems = statusItems.filter((item) => !(item.status === "to_explore" && skippedIds.has(item.id)));
-  const skippedInViewCount = statusItems.length - visibleItems.length;
+  const unskipped = statusItems.filter((item) => !(item.status === "to_explore" && skippedIds.has(item.id)));
+  const visibleItems = useMemo(() => {
+    if (sprintOffset !== null) {
+      return pickDailySprint(allCurrent.filter((item) => !skippedIds.has(item.id)), sprintOffset, DAILY_GOAL);
+    }
+    return bucketFilter === "all" ? unskipped : unskipped.filter((item) => item.triageBucket === bucketFilter);
+  }, [sprintOffset, allCurrent, skippedIds, bucketFilter, unskipped]);
+  const skippedInViewCount = statusItems.length - unskipped.length;
   const selected = visibleItems.find((item) => item.id === selectedId) ?? visibleItems[0];
   const selectedItemId = selected?.id;
   const draft = selected ? drafts[selected.id] ?? { rating: selected.rating, takeaway: selected.takeaway ?? "" } : null;
@@ -198,6 +214,50 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
     });
   }
 
+  function toggleSprint() {
+    void navigate(() => {
+      const enabling = sprintOffset === null;
+      setSprintOffset(enabling ? 0 : null);
+      setBulkIds(null);
+      if (enabling) {
+        setFilter("to_explore");
+        setSource("all");
+        setBucketFilter("all");
+        setSearch(null);
+        setSearchText("");
+      }
+      setSelectedId(undefined);
+      setDetailOpen(false);
+    });
+  }
+
+  async function confirmBulkArchive() {
+    if (!bulkIds || navigationLock.current) return;
+    const targets = visibleItems.filter((item) => item.status === "to_explore" && bulkIds.has(item.id));
+    if (targets.length === 0) return;
+    if (!window.confirm(
+      `Archive ${targets.length} selected ${targets.length === 1 ? "link" : "links"}?\n\nArchived links stay under Archived and existing notes or ratings are preserved.`,
+    )) return;
+    navigationLock.current = true;
+    setBusy(true);
+    try {
+      if (selected && !bulkIds.has(selected.id) && !(await flush(selected))) return;
+      const result = await bulkArchive(targets);
+      if (!result.ok) {
+        setImportBanner(result.error);
+        return;
+      }
+      setClearedCount((prev) => prev + result.archivedCount);
+      setBulkIds(null);
+      setSelectedId(undefined);
+      setDetailOpen(false);
+      setImportBanner(`Archived ${result.archivedCount} ${result.archivedCount === 1 ? "link" : "links"}.`);
+    } finally {
+      navigationLock.current = false;
+      setBusy(false);
+    }
+  }
+
   const keyboardHandlerRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
   useEffect(() => {
     keyboardHandlerRef.current = (event: KeyboardEvent) => {
@@ -270,6 +330,12 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
       if (event.key === "s" && selected.status === "to_explore") {
         event.preventDefault();
         void skipForNow();
+        return;
+      }
+
+      if (event.key === "a" && selected.status === "to_explore") {
+        event.preventDefault();
+        void decide("archive");
       }
     };
   });
@@ -288,6 +354,7 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
     navigationLock.current = true;
     setBusy(true);
     const item = selected;
+    const wasToExplore = item.status === "to_explore";
     const position = visibleItems.findIndex((candidate) => candidate.id === item.id);
     const next = visibleItems[position + 1] ?? visibleItems[position - 1];
     try {
@@ -302,6 +369,7 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
       } else if (!(await act(item, command))) {
         return;
       }
+      if (wasToExplore) setClearedCount((prev) => prev + 1);
       setSelectedId(next?.id);
       setDetailOpen(!!next);
       setFocusRequest({ itemId: next?.id });
@@ -496,6 +564,7 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
             <span><kbd>1</kbd>–<kbd>5</kbd> Set usefulness rating</span>
             <span><kbd>n</kbd> Focus personal note</span>
             <span><kbd>s</kbd> Skip for now</span>
+            <span><kbd>a</kbd> Archive link</span>
             <span><kbd>?</kbd> Toggle shortcuts</span>
           </div>
           <button type="button" className={styles.quietButton} onClick={() => { setShortcutsOpen(false); shortcutsButtonRef.current?.focus(); }}>
@@ -564,8 +633,10 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
 
       <nav className={styles.filters} aria-label="Filter collection by status">
         {filters.map((status) => (
-          <button key={status} type="button" disabled={busy} aria-pressed={filter === status}
-            onClick={() => void navigate(() => { setFilter(status); setSelectedId(undefined); setDetailOpen(false); })}>
+          <button key={status} type="button" disabled={busy} aria-pressed={sprintOffset === null && filter === status}
+            onClick={() => void navigate(() => {
+              setSprintOffset(null); setBulkIds(null); setFilter(status); setSelectedId(undefined); setDetailOpen(false);
+            })}>
             {statusLabels[status]}
             <span className={styles.viewCount}>
               {status === "all" ? searchItems.length : searchItems.filter((item) => item.status === status).length}
@@ -574,17 +645,58 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
         ))}
       </nav>
 
+      <div className={styles.sprintBar} aria-label="Daily backlog progress">
+        <span className={styles.sprintText}>
+          <strong>{clearedCount}/{DAILY_GOAL}</strong> cleared · {totalToExplore === 0
+            ? "Backlog cleared"
+            : `${totalToExplore} left (~${Math.ceil(totalToExplore / DAILY_GOAL)}d at ${DAILY_GOAL}/day)`}
+        </span>
+        <div className={styles.headerActions}>
+          <button type="button" className={sprintOffset !== null ? styles.primaryButton : styles.secondaryButton}
+            aria-pressed={sprintOffset !== null} disabled={busy || (totalToExplore === 0 && sprintOffset === null)}
+            onClick={toggleSprint}>
+            {sprintOffset !== null ? "Showing Today’s 5" : "Today’s 5"}
+          </button>
+          {sprintOffset !== null && totalToExplore > DAILY_GOAL && (
+            <button type="button" className={styles.secondaryButton} disabled={busy}
+              onClick={() => void navigate(() => { setSprintOffset((n) => (n ?? 0) + 1); setSelectedId(undefined); setDetailOpen(false); })}>
+              Next 5
+            </button>
+          )}
+        </div>
+      </div>
+
       <div className={styles.workspace}>
         <section ref={queueRef} tabIndex={-1} className={styles.queue} aria-label="Saved links">
           <div className={styles.queueTools}>
-            <nav className={styles.sourceFilters} aria-label="Filter collection by source">
-              {sources.map((value) => (
-                <button key={value} type="button" disabled={busy} aria-pressed={source === value}
-                  onClick={() => void navigate(() => { setSource(value); setSelectedId(undefined); setDetailOpen(false); })}>
-                  {value === "all" ? "All sources" : value === "website" ? "Websites" : sourceLabels[value]}
-                </button>
-              ))}
-            </nav>
+            {sprintOffset === null ? (
+              <>
+                <nav className={styles.sourceFilters} aria-label="Filter collection by source">
+                  {sources.map((value) => (
+                    <button key={value} type="button" disabled={busy} aria-pressed={source === value}
+                      onClick={() => void navigate(() => { setBulkIds(null); setSource(value); setSelectedId(undefined); setDetailOpen(false); })}>
+                      {value === "all" ? "All sources" : value === "website" ? "Websites" : sourceLabels[value]}
+                    </button>
+                  ))}
+                </nav>
+                <nav className={styles.sourceFilters} aria-label="Filter by triage bucket">
+                  {bucketFilters.map((bucket) => {
+                    const count = bucket === "all" ? unskipped.length : unskipped.filter((i) => i.triageBucket === bucket).length;
+                    return (
+                      <button key={bucket} type="button" disabled={busy} aria-pressed={bucketFilter === bucket}
+                        onClick={() => void navigate(() => { setBulkIds(null); setBucketFilter(bucket); setSelectedId(undefined); setDetailOpen(false); })}>
+                        {bucket === "all" ? "All types" : TRIAGE_BUCKET_LABELS[bucket]} ({count})
+                      </button>
+                    );
+                  })}
+                </nav>
+              </>
+            ) : (
+              <div className={styles.skipNotice} role="status">
+                <span>Daily mix of {DAILY_GOAL}. Press <kbd>a</kbd> to archive quick ones.</span>
+                <button type="button" className={styles.quietButton} disabled={busy} onClick={toggleSprint}>Show full list</button>
+              </div>
+            )}
             <form className={styles.searchForm} role="search" onSubmit={(event) => { event.preventDefault(); applySearch(searchText); }}>
               <label htmlFor="collection-search" className="sr-only">Search links and notes</label>
               <svg className={styles.searchIcon} width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -609,6 +721,30 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
                 <button type="button" className={styles.quietButton} disabled={busy} onClick={startNewSession}>Start new session</button>
               </div>
             )}
+            {filter === "to_explore" && sprintOffset === null && visibleItems.length > 0 && (
+              <div className={styles.bulkBar}>
+                {bulkIds === null ? (
+                  <button type="button" className={styles.quietButton} disabled={busy}
+                    onClick={() => void navigate(() => setBulkIds(new Set()))}>
+                    Select to bulk-archive…
+                  </button>
+                ) : (
+                  <>
+                    <span><strong>{bulkIds.size}</strong> selected</span>
+                    <button type="button" className={styles.quietButton} disabled={busy}
+                      onClick={() => setBulkIds(new Set(visibleItems.map((i) => i.id)))}>
+                      Select all ({visibleItems.length})
+                    </button>
+                    {bulkIds.size > 0 && (
+                      <button type="button" className={styles.secondaryButton} disabled={busy} onClick={() => void confirmBulkArchive()}>
+                        Archive {bulkIds.size}
+                      </button>
+                    )}
+                    <button type="button" className={styles.quietButton} disabled={busy} onClick={() => setBulkIds(null)}>Done</button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           <div className={styles.queueScroll} ref={queueScrollRef}>
@@ -621,17 +757,29 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
                   const preview = isFinished ? takeaway : item.gist;
                   return (
                     <li key={item.id} className={styles.item}>
-                      <button ref={current ? selectedItemRef : undefined} type="button" className={styles.itemTitle} disabled={busy}
-                        aria-current={current ? "true" : undefined}
-                        onClick={() => void navigate(() => { setSelectedId(item.id); setDetailOpen(true); setFocusRequest({ itemId: item.id }); })}>
-                        {item.title}
-                      </button>
-                      <div className={styles.itemMeta}>
-                        <span className={styles.itemSource}>
-                          {sourceDescription(item)}
-                        </span>
-                        {filter === "all" && <span>{statusLabels[item.status]}</span>}
-                        {rating !== null && <span><span className="sr-only">Usefulness </span>{rating}/5</span>}
+                      <div className={styles.itemRow}>
+                        {bulkIds !== null && item.status === "to_explore" && (
+                          <input type="checkbox" className={styles.bulkCheck} checked={bulkIds.has(item.id)} disabled={busy}
+                            aria-label={`Select ${item.title} for archiving`}
+                            onChange={() => setBulkIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(item.id)) next.delete(item.id); else next.add(item.id);
+                              return next;
+                            })} />
+                        )}
+                        <div className={styles.itemContent}>
+                          <button ref={current ? selectedItemRef : undefined} type="button" className={styles.itemTitle} disabled={busy}
+                            aria-current={current ? "true" : undefined}
+                            onClick={() => void navigate(() => { setSelectedId(item.id); setDetailOpen(true); setFocusRequest({ itemId: item.id }); })}>
+                            {item.title}
+                          </button>
+                          <div className={styles.itemMeta}>
+                            <span className={styles.itemSource}>{sourceDescription(item)}</span>
+                            <span>{TRIAGE_BUCKET_LABELS[item.triageBucket]}</span>
+                            {filter === "all" && <span>{statusLabels[item.status]}</span>}
+                            {rating !== null && <span><span className="sr-only">Usefulness </span>{rating}/5</span>}
+                          </div>
+                        </div>
                       </div>
                       {preview?.trim() && <p className={isFinished ? styles.notePreview : styles.summaryPreview}>
                         {isFinished && <span className="sr-only">Your note. </span>}{preview}
@@ -668,6 +816,7 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
               })}><span aria-hidden="true">←</span> Back to saved links</button>
               <div className={styles.detailMeta}>
                 <span>{sourceDescription(selected)}</span>
+                <span className={styles.itemStatus}>{TRIAGE_BUCKET_LABELS[selected.triageBucket]}</span>
                 {selected.status !== "to_explore" && <span className={styles.itemStatus}>{statusLabels[selected.status]}</span>}
               </div>
               <h2 ref={detailTitleRef} tabIndex={-1} id="review-item-title" className={styles.detailTitle}>{selected.title}</h2>

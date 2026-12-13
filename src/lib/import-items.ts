@@ -149,11 +149,22 @@ export async function commitImport(input: ImportInput): Promise<ImportCommitResu
       let skippedExistingCount = 0;
       let firstInsertedId: string | null = null;
 
-      for (let index = 0; index < batch.items.length; index += 1) {
-        const item = batch.items[index];
+      const orderedItems = batch.mode === "xarchive"
+        ? [...batch.items].sort((a, b) => {
+            const left = a.sourceSortIndex;
+            const right = b.sourceSortIndex;
+            if (left === null && right === null) return 0;
+            if (left === null) return -1;
+            if (right === null) return 1;
+            return right.length - left.length || (left < right ? 1 : left > right ? -1 : 0);
+          })
+        : batch.items;
+
+      for (let index = 0; index < orderedItems.length; index += 1) {
+        const item = orderedItems[index];
         const id = item.id || randomUUID();
-        // Keep a deterministic descending order for bulk URL imports while preserving exact xarchive timestamps.
-        const addedAt = new Date(addedAtBase - (batch.mode === "urls" ? index : 0)).toISOString();
+        // Keep a deterministic descending added_at order (newest sourceSortIndex first for xarchive, input order for URLs).
+        const addedAt = new Date(addedAtBase - index).toISOString();
 
         const result = await transaction.execute({
           sql: `INSERT INTO source_items (
