@@ -2,6 +2,13 @@
 
 import { revalidatePath } from "next/cache";
 import { deleteItem } from "../lib/collection";
+import {
+  commitImport,
+  previewImport,
+  type ImportCommitResult,
+  type ImportPreviewResult,
+} from "../lib/import-items";
+import type { ImportInput } from "../lib/import-parser";
 import { saveReview } from "../lib/reviews";
 import { saveLink, type SaveLinkResult } from "../lib/save-link";
 import type { DeleteResult, ReviewCommand, ReviewDraft, ReviewResult } from "../lib/types";
@@ -59,5 +66,26 @@ export async function deleteLink(itemId: string): Promise<DeleteResult> {
     return { ok: false, error: "The link could not be deleted. Please try again." };
   }
   if (result.ok) revalidatePath("/");
+  return result;
+}
+
+export async function previewImportBatch(input: ImportInput): Promise<ImportPreviewResult> {
+  try {
+    return await previewImport(input);
+  } catch {
+    return { ok: false, error: "Could not preview this import. Check the input and try again." };
+  }
+}
+
+export async function commitImportBatch(input: ImportInput): Promise<ImportCommitResult> {
+  let result: ImportCommitResult;
+  try {
+    result = await commitImport(input);
+  } catch {
+    return { ok: false, error: "The import could not be completed. No partial changes were saved." };
+  }
+  if (result.ok && result.summary.insertedCount > 0) {
+    revalidatePath("/");
+  }
   return result;
 }

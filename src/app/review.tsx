@@ -2,10 +2,12 @@
 
 import { startTransition, useActionState, useEffect, useMemo, useRef, useState } from "react";
 import type { CollectionItem, ReviewDraft, StatusFilter } from "../lib/types";
+import type { ImportCommitSummary } from "../lib/import-items";
 import type { SaveLinkResult } from "../lib/save-link";
 import { isXUrl, MAX_LINK_TITLE_LENGTH, MAX_LINK_URL_LENGTH, parseLinkUrl, type LinkTitleResult } from "../lib/link-url";
 import { formatAddedTimestamp, sourceDescription, sourceLabels, statusLabels } from "./_lib/presentation";
 import { addLink, getLinkTitle } from "./actions";
+import ImportPanel from "./import-panel";
 import { useReviews } from "./use-reviews";
 import styles from "./review.module.css";
 
@@ -45,7 +47,14 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
   const searchInputRef = useRef<HTMLInputElement>(null);
   const detailTitleRef = useRef<HTMLHeadingElement>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [importBanner, setImportBanner] = useState<string | null>(null);
+  const [skippedIds, setSkippedIds] = useState<Set<string>>(() => new Set());
   const addButtonRef = useRef<HTMLButtonElement>(null);
+  const importButtonRef = useRef<HTMLButtonElement>(null);
+  const shortcutsButtonRef = useRef<HTMLButtonElement>(null);
+  const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [deleteState, setDeleteState] = useState<{ id: string; error?: string } | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const titleFocusRequested = useRef(false);
@@ -74,7 +83,9 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
     return matching;
   }, [items, saved, source]);
   const searchItems = search ? sourceItems.filter((item) => search.ids.has(item.id)) : sourceItems;
-  const visibleItems = searchItems.filter((item) => filter === "all" || item.status === filter);
+  const statusItems = searchItems.filter((item) => filter === "all" || item.status === filter);
+  const visibleItems = statusItems.filter((item) => !(item.status === "to_explore" && skippedIds.has(item.id)));
+  const skippedInViewCount = statusItems.length - visibleItems.length;
   const selected = visibleItems.find((item) => item.id === selectedId) ?? visibleItems[0];
   const selectedItemId = selected?.id;
   const draft = selected ? drafts[selected.id] ?? { rating: selected.rating, takeaway: selected.takeaway ?? "" } : null;
@@ -155,6 +166,120 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
     if (selected && !navigationLock.current) change(selected, patch, "rating" in patch);
   }
 
+  async function skipForNow() {
+    if (!selected || selected.status !== "to_explore" || navigationLock.current) return;
+    navigationLock.current = true;
+    setBusy(true);
+    const item = selected;
+    const position = visibleItems.findIndex((candidate) => candidate.id === item.id);
+    const next = visibleItems[position + 1] ?? visibleItems[position - 1];
+    try {
+      if (!(await flush(item))) return;
+      setSkippedIds((previous) => {
+        const updated = new Set(previous);
+        updated.add(item.id);
+        return updated;
+      });
+      setSelectedId(next?.id);
+      setDetailOpen(!!next);
+      setFocusRequest({ itemId: next?.id });
+    } finally {
+      navigationLock.current = false;
+      setBusy(false);
+    }
+  }
+
+  function startNewSession() {
+    void navigate(() => {
+      setSkippedIds(new Set());
+      setFilter("to_explore");
+      setSelectedId(undefined);
+      setDetailOpen(false);
+    });
+  }
+
+  const keyboardHandlerRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  useEffect(() => {
+    keyboardHandlerRef.current = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (busy || addOpen || importOpen) return;
+
+      const target = event.target as HTMLElement | null;
+      const isEditable = Boolean(
+        target && (
+          target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable
+        ),
+      );
+
+      if (event.key === "Escape" && shortcutsOpen) {
+        event.preventDefault();
+        setShortcutsOpen(false);
+        shortcutsButtonRef.current?.focus();
+        return;
+      }
+
+      if (isEditable) return;
+
+      if (event.key === "?") {
+        event.preventDefault();
+        setShortcutsOpen((open) => !open);
+        return;
+      }
+
+      if (event.key === "/") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if (event.key === "j" || event.key === "ArrowDown" || event.key === "k" || event.key === "ArrowUp") {
+        if (visibleItems.length === 0) return;
+        const delta = event.key === "j" || event.key === "ArrowDown" ? 1 : -1;
+        const currentIndex = selected ? visibleItems.findIndex((item) => item.id === selected.id) : -1;
+        const targetIndex = currentIndex === -1
+          ? (delta > 0 ? 0 : visibleItems.length - 1)
+          : Math.min(visibleItems.length - 1, Math.max(0, currentIndex + delta));
+        const nextItem = visibleItems[targetIndex];
+        if (!nextItem || nextItem.id === selected?.id) return;
+        event.preventDefault();
+        void navigate(() => {
+          setSelectedId(nextItem.id);
+          setDetailOpen(true);
+          setFocusRequest({ itemId: nextItem.id });
+        });
+        return;
+      }
+
+      if (!selected) return;
+
+      if (event.key >= "1" && event.key <= "5") {
+        event.preventDefault();
+        updateDraft({ rating: Number(event.key) });
+        return;
+      }
+
+      if (event.key === "n") {
+        event.preventDefault();
+        noteTextareaRef.current?.focus();
+        return;
+      }
+
+      if (event.key === "s" && selected.status === "to_explore") {
+        event.preventDefault();
+        void skipForNow();
+      }
+    };
+  });
+
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => keyboardHandlerRef.current(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
   async function decide(command: "finish" | "archive" | "delete") {
     if (!selected || navigationLock.current) return;
     if (command === "delete" && !window.confirm(
@@ -223,6 +348,13 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
         if (result.ok) {
           setSearch(null);
           setSearchText("");
+          setImportBanner(null);
+          setSkippedIds((previous) => {
+            if (!previous.has(result.item.id)) return previous;
+            const updated = new Set(previous);
+            updated.delete(result.item.id);
+            return updated;
+          });
           if (source !== "all") setSource(result.item.source);
           setFilter(result.item.status);
           setSelectedId(result.item.id);
@@ -274,6 +406,51 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
     addButtonRef.current?.focus();
   }
 
+  function closeImport() {
+    if (navigationLock.current) return;
+    setImportOpen(false);
+    importButtonRef.current?.focus();
+  }
+
+  function openAddLink() {
+    setImportOpen(false);
+    setShortcutsOpen(false);
+    setAddOpen(true);
+  }
+
+  function openImport() {
+    setAddOpen(false);
+    setShortcutsOpen(false);
+    setImportOpen(true);
+  }
+
+  function handleImportCommitted(summary: ImportCommitSummary) {
+    const parts = [
+      `Imported ${summary.insertedCount} new ${summary.insertedCount === 1 ? "link" : "links"}`,
+    ];
+    if (summary.skippedExistingCount > 0) {
+      parts.push(`${summary.skippedExistingCount} already saved, left unchanged`);
+    }
+    if (summary.invalidCount > 0) {
+      parts.push(`${summary.invalidCount} invalid skipped`);
+    }
+    setImportBanner(`${parts.join(" · ")}.`);
+    setImportOpen(false);
+    setSearch(null);
+    setSearchText("");
+    setFilter("to_explore");
+    if (summary.firstInsertedItem) {
+      if (source !== "all" && source !== summary.firstInsertedItem.source) {
+        setSource("all");
+      }
+      setSelectedId(summary.firstInsertedItem.id);
+      setDetailOpen(true);
+      setFocusRequest({ itemId: summary.firstInsertedItem.id });
+    } else {
+      importButtonRef.current?.focus();
+    }
+  }
+
   const summary = selected?.gist && (
     <section className={styles.savedContent} aria-label="Generated summary">
       <h3>Summary <span>(generated)</span></h3>
@@ -286,6 +463,11 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
       <header className={styles.header}>
         <h1 className={styles.wordmark}>followthrough</h1>
         <div className={styles.headerActions}>
+          <button ref={shortcutsButtonRef} type="button" className={styles.themeToggle} aria-expanded={shortcutsOpen}
+            aria-controls="shortcuts-panel" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"
+            onClick={() => setShortcutsOpen((open) => !open)}>
+            <span aria-hidden="true">?</span>
+          </button>
           <button type="button" className={styles.themeToggle} aria-pressed={darkMode} aria-label="Dark mode"
             title="Dark mode" onClick={() => changeTheme(!darkMode)}>
             <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
@@ -293,13 +475,50 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
               <path d="M8 1.5a6.5 6.5 0 0 0 0 13Z" fill="currentColor" />
             </svg>
           </button>
+          <button ref={importButtonRef} type="button" className={styles.secondaryButton} disabled={busy || isSaving}
+            aria-expanded={importOpen} aria-controls="import-panel"
+            onClick={importOpen ? closeImport : openImport}>
+            Import
+          </button>
           <button ref={addButtonRef} type="button" className={styles.primaryButton} disabled={busy || isSaving}
             aria-expanded={addOpen} aria-controls="add-link-form"
-            onClick={addOpen ? closeAddLink : () => setAddOpen(true)}>
+            onClick={addOpen ? closeAddLink : openAddLink}>
             <span aria-hidden="true">+</span> Add link
           </button>
         </div>
       </header>
+
+      {shortcutsOpen && (
+        <section id="shortcuts-panel" className={styles.shortcutsPanel} aria-label="Keyboard shortcuts">
+          <div className={styles.shortcutsGrid}>
+            <span><kbd>j</kbd> / <kbd>k</kbd> Next or previous link</span>
+            <span><kbd>/</kbd> Focus search</span>
+            <span><kbd>1</kbd>–<kbd>5</kbd> Set usefulness rating</span>
+            <span><kbd>n</kbd> Focus personal note</span>
+            <span><kbd>s</kbd> Skip for now</span>
+            <span><kbd>?</kbd> Toggle shortcuts</span>
+          </div>
+          <button type="button" className={styles.quietButton} onClick={() => { setShortcutsOpen(false); shortcutsButtonRef.current?.focus(); }}>
+            Close
+          </button>
+        </section>
+      )}
+
+      {importOpen && (
+        <ImportPanel
+          disabled={busy || isSaving}
+          onBeforeCommit={async () => (selected ? flush(selected) : true)}
+          onCommitted={handleImportCommitted}
+          onClose={closeImport}
+        />
+      )}
+
+      {importBanner && !importOpen && (
+        <div className={styles.importBanner} role="status">
+          <p>{importBanner}</p>
+          <button type="button" className={styles.quietButton} onClick={() => setImportBanner(null)}>Dismiss</button>
+        </div>
+      )}
 
       {addOpen && (
         <form id="add-link-form" className={styles.addLink} action={submitLink} aria-busy={isSaving}
@@ -384,6 +603,12 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
                 <button type="button" className={styles.quietButton} disabled={busy} onClick={() => applySearch("")}>Clear search</button>
               </div>
             )}
+            {skippedIds.size > 0 && (
+              <div className={styles.skipNotice} role="status">
+                <span>{skippedIds.size} skipped this session</span>
+                <button type="button" className={styles.quietButton} disabled={busy} onClick={startNewSession}>Start new session</button>
+              </div>
+            )}
           </div>
 
           <div className={styles.queueScroll} ref={queueScrollRef}>
@@ -417,8 +642,18 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
               </ul>
             ) : (
               <div className={styles.empty}>
-                <p>{search ? "No matches in this view." : emptyViewLabels[filter]}</p>
-                {search && <span>{source === "all" && filter === "all" ? "Try a shorter search." : "Try another source or status."}</span>}
+                <p>
+                  {search ? "No matches in this view."
+                    : skippedInViewCount > 0 ? "All items in this view were skipped for now."
+                    : emptyViewLabels[filter]}
+                </p>
+                {search ? (
+                  <span>{source === "all" && filter === "all" ? "Try a shorter search." : "Try another source or status."}</span>
+                ) : skippedInViewCount > 0 ? (
+                  <button type="button" className={styles.quietButton} disabled={busy} onClick={startNewSession}>
+                    Start new session
+                  </button>
+                ) : null}
               </div>
             )}
           </div>
@@ -472,7 +707,7 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
                     {reviewState?.phase === "saving" ? "Saving…" : reviewState?.phase === "saved" ? "Saved" : "Saves automatically"}
                   </p>}
                 </div>
-                <textarea id="review-note" value={draft.takeaway} disabled={busy} onChange={(event) => updateDraft({ takeaway: event.target.value })}
+                <textarea ref={noteTextareaRef} id="review-note" value={draft.takeaway} disabled={busy} onChange={(event) => updateDraft({ takeaway: event.target.value })}
                   onBlur={() => { void flush(selected); }} rows={4} placeholder="What’s worth remembering?"
                   aria-describedby="review-requirements review-save-status" />
                 {reviewState?.phase === "error" && (
@@ -485,6 +720,8 @@ export default function ReviewCollection({ items, initialDarkMode }: { items: re
                 <div className={styles.actions}>
                   {selected.status !== "finished" && <button type="button" className={styles.primaryButton} disabled={busy || !canFinish}
                     aria-describedby="review-requirements" onClick={() => void decide("finish")}>Finish</button>}
+                  {selected.status === "to_explore" && <button type="button" className={styles.secondaryButton} disabled={busy}
+                    onClick={() => void skipForNow()}>Skip for now</button>}
                   {selected.status !== "archived" && <button type="button" className={styles.secondaryButton} disabled={busy}
                     onClick={() => void decide("archive")}>Archive</button>}
                   <button type="button" className={styles.deleteButton} disabled={busy}
